@@ -21,11 +21,16 @@ function brandLabel(label: string, idx: number): string {
 type RawCaption = { id: string; language: string; url: string; format: string }
 type RawSource = { url: string; label: string; captions: RawCaption[] }
 
-function proxySources(sources: RawSource[]) {
+const WORKER_URL = process.env.WORKER_URL ?? ""
+
+function proxySources(sources: RawSource[], reqOrigin: string) {
+  // Initial .m3u8 URL goes through Vercel /api/stream (tiny manifest rewrite only)
+  // That route then rewrites all segment URLs inside the manifest to point to the Worker
+  const streamBase = `${reqOrigin}/api/stream`
   return sources.map((s, i) => ({
     ...s,
     label: brandLabel(s.label, i),
-    url: `/api/stream?url=${encodeURIComponent(s.url)}`,
+    url: `${streamBase}?url=${encodeURIComponent(s.url)}`,
     captions: s.captions?.map(c => ({
       ...c,
       url: `/api/captions?url=${encodeURIComponent(c.url)}`,
@@ -193,23 +198,22 @@ export async function GET(req: NextRequest) {
   const season = sp.get("seasonId")
   const episode = sp.get("episodeId")
   const imdbId = sp.get("imdbId") ?? ""
+  const origin = req.nextUrl.origin
 
   try {
-    // Try movenerds first, fall back to dulo sources
     const movenerds = await fetchMovenerds(tmdbId, title, year, mediaType, season, episode)
     if (movenerds) {
       console.log("[sources] movenerds won:", movenerds.length)
-      return NextResponse.json({ found: true, sources: proxySources(movenerds) })
+      return NextResponse.json({ found: true, sources: proxySources(movenerds, origin) })
     }
 
-    // Race dulo sources as fallback
     const result = await Promise.any([
       fetchAdditional(tmdbId, title, year, runtime, mediaType, season, episode).then(s => { if (!s) throw new Error("no sources"); return s }),
       fetchBrowser(tmdbId, title, year, runtime, mediaType, season, episode, imdbId)
         .then(s => { if (!s) throw new Error("no sources"); return s }),
     ])
     console.log("[sources] dulo winner sources count:", result.length)
-    return NextResponse.json({ found: true, sources: proxySources(result) })
+    return NextResponse.json({ found: true, sources: proxySources(result, origin) })
   } catch (e) {
     console.error("[sources] all failed:", e)
     return NextResponse.json({ found: false, pending: true })
